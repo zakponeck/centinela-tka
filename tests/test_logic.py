@@ -33,3 +33,28 @@ def test_summary():
 
 def test_normalize():
     assert normalize_code(" winter-1219! ") == "WINTER-1219"
+
+from logic import format_code_message, parse_concierge, format_concierge_message, parse_news, format_news_message
+
+def test_publish_dedupe(tmp_path):
+    s = Store(str(tmp_path/"t.db"))
+    s.add_codes([{"code":"WINTER1219","source":"wiki","requirement":"Horno nivel 9+"}])
+    assert [c["code"] for c in s.unpublished_codes()] == ["WINTER1219"]
+    s.mark_published(["winter1219"])
+    assert s.unpublished_codes() == []
+    msg = format_code_message(s.recent_codes()[0])
+    assert "`WINTER1219`" in msg and "Horno nivel 9+" in msg and "wiki" in msg
+
+def test_concierge_parse_and_format():
+    html = "<h1>Sneak Peek</h1><p>Chief Concierge Exclusive Gift Code</p><p>VIP1219</p><p>Valid Until: 2026-12-21 23:59 UTC</p><p>Requirement: Must meet Chief Concierge service standards</p>"
+    info = parse_concierge(html, "https://www.whiteoutsurvival.wiki/sneak-peek")
+    assert info and "VIP1219" in info["codes"] and info["hash"]
+    msg = format_concierge_message(info)
+    assert "Chief Concierge" in msg and "VIP1219" in msg and "sneak-peek" in msg
+    assert parse_concierge("<p>sin eso</p>") is None
+
+def test_news_parse_hash_stable():
+    a = parse_news("<h1>Sneak Peek</h1><p>We're releasing an update on 12/21/2026</p><p>New Event: Wintertide</p><p>Gen 11 Hero arrives</p>", "u")
+    b = parse_news("<div>  Sneak Peek </div><p>We're releasing an update on 12/21/2026</p><p>New Event: Wintertide</p><p>Gen 11 Hero arrives</p>", "u")
+    assert a and a["hash"] == b["hash"]
+    assert "actualización" in format_news_message(a)

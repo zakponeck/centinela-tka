@@ -4,13 +4,20 @@ Vigía privado de Brandon: sustituye a ORA TKA reutilizando su app/token de Disc
 No canjea códigos ni toca el registro 127 — TKA bot sigue siendo el principal.
 
 ## Qué hace
-- `/centinela estado|resumen|codigos|codigo agregar|respaldo|ayuda` — solo dueño, ephemeral.
+- `/centinela estado|resumen|codigos|codigos publicar|codigo agregar|concierge|novedades|respaldo|ayuda` — solo dueño, ephemeral.
 - Vigía presencia de TKA bot, VoxBot/Emilia, Lingua, Cadena, Whiteout/Magnus en TKA;
   DM solo si uno cae +10 min y cuando vuelve. Health checks HTTP opcionales por env.
 - **Colector de códigos multi-fuente gratuita:** WOSLand gift-code API, wiki Sneak Peek,
   lectura de `#gifts-db` si tiene acceso, entrada manual. Dedupe, expiración, marca
-  VIP/Chief Concierge 👑, historial SQLite, aviso DM. Publicación solo en canal privado
-  si Brandon lo autoriza (`CENTINELA_PRIVATE_CHANNEL_ID`).
+  VIP/Chief Concierge 👑, historial SQLite, aviso DM y publicación de códigos nuevos
+  en `#alliance-log` (`CODE_LOG_CHANNEL_ID`, default 1334924748819267685), con dedupe
+  persistente y línea base sin publicar viejos. `/centinela codigos publicar` manda
+  recientes no publicados. Si falta permiso en el log, avisa por DM y no cae.
+- **Chief Concierge + novedades Whiteout:** vigila Sneak Peek/wiki (`NEWS_SOURCES`);
+  bloque/código VIP, fechas, requisitos, actualización, eventos, héroes/generaciones,
+  transferencias o SvS nuevos se publican en `#alliance-log` y DM, con fuente/enlace.
+  Dedupe por hash de líneas relevantes en SQLite, línea base sin viejos, sin spam por
+  formato. `/centinela concierge` y `/centinela novedades` muestran lo último conocido.
 - Salida para TKA bot futuro: `codigos.json` local + API HTTP `127.0.0.1:8791/codigos`
   con `Authorization: Bearer $CENTINELA_API_TOKEN` (apagada sin token).
 - Respaldo diario + comando: estado propio e inventario, últimos 7, **sin tokens/.env**.
@@ -37,7 +44,7 @@ sudo cp centinela-tka.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now centinela-tka
 journalctl -u centinela-tka -n 50 --no-pager
 ```
-Verificar en Discord: `/centinela estado`, `/centinela codigos`, `/centinela resumen`.
+Verificar en Discord: `/centinela estado`, `/centinela codigos`, `/centinela concierge`, `/centinela novedades`, `/centinela resumen`. Actualizar en mini-1: `git pull`, reiniciar `centinela-tka`, revisar journal; la DB migra sola (columnas published/requirement) y la primera revisión crea líneas base.
 La primera revisión de códigos crea línea base sin avisar códigos viejos.
 
 > Borrado de ORA: Centinela reutiliza su app/token, así que **no borrar la app de Discord**
@@ -53,4 +60,4 @@ sudo systemctl enable --now ora-tka   # o restaurar ia-tka.respaldo-*
 - Presencia depende del intent de presencias y de que los bots estén en TKA.
 - Fuentes de códigos gratuitas pueden cambiar/caer; se registra y se sigue, sin inventar códigos.
 - `#gifts-db` solo si el canal existe y el bot tiene permiso de lectura.
-- No canjea, no toca registro, no publica en canales públicos.
+- No canjea ni toca registro. Publica códigos/Concierge/novedades en #alliance-log por orden de Brandon.

@@ -11,7 +11,9 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
-from logic import Store, parse_codes_from_text, normalize_code, is_vip, transition, format_summary
+from logic import (Store, parse_codes_from_text, normalize_code, is_vip, transition,
+                   format_summary, format_code_message, parse_concierge, format_concierge_message,
+                   parse_news, format_news_message)
 
 BASE = Path(__file__).resolve().parent
 TOKEN = os.getenv("DISCORD_TOKEN", "")
@@ -19,6 +21,7 @@ OWNER_ID = int(os.getenv("OWNER_ID", "0") or 0)
 GUILD_ID = int(os.getenv("GUILD_ID", "1325826176991887500"))
 GIFTS_DB_CHANNEL = int(os.getenv("GIFTS_DB_CHANNEL_ID", "0") or 0)
 PRIVATE_CHANNEL = int(os.getenv("CENTINELA_PRIVATE_CHANNEL_ID", "0") or 0)  # solo si Brandon autoriza
+CODE_LOG_CHANNEL = int(os.getenv("CODE_LOG_CHANNEL_ID", "1334924748819267685") or 0)  # #alliance-log
 SUMMARY_HOUR = int(os.getenv("SUMMARY_HOUR", "9"))
 WATCH = [s.strip() for s in os.getenv("WATCH_BOTS",
     "TKA bot,VoxBot,Emilia,Lingua TKA,Cadena TKA,Whiteout Survival,Magnus").split(",") if s.strip()]
@@ -28,6 +31,8 @@ for pair in os.getenv("CENTINELA_HEALTH_URLS", "").split(","):
         k, v = pair.split("=", 1); HEALTH[k.strip()] = v.strip()
 CODE_SOURCES = [s.strip() for s in os.getenv("CODE_SOURCES",
     "https://gift-code-api.whiteout-bot.com/codes,https://www.whiteoutsurvival.wiki/sneak-peek").split(",") if s.strip()]
+NEWS_SOURCES = [s.strip() for s in os.getenv("NEWS_SOURCES",
+    "https://www.whiteoutsurvival.wiki/sneak-peek").split(",") if s.strip()]
 REPOS = ["bot", "lingua-tka", "cadena-tka", "voxbot", "centinela-tka"]
 API_TOKEN = os.getenv("CENTINELA_API_TOKEN", "")
 API_PORT = int(os.getenv("CENTINELA_API_PORT", "8791"))
@@ -57,6 +62,30 @@ async def dm(text):
         if ch:
             try: await ch.send(text[:1900])
             except Exception: pass
+
+async def dm_only(text):
+    try:
+        u = await owner_user(); await u.send(text[:1900]); return True
+    except Exception as e:
+        print("DM falló:", e, flush=True); return False
+
+async def publish_to_log(text):
+    """Publica en #alliance-log; si falta permiso/canal, avisa DM y no cae."""
+    if not CODE_LOG_CHANNEL:
+        return False
+    ch = bot.get_channel(CODE_LOG_CHANNEL)
+    if ch is None:
+        try: ch = await bot.fetch_channel(CODE_LOG_CHANNEL)
+        except Exception: ch = None
+    if ch is None:
+        await dm_only("⚠️ Centinela no encontró #alliance-log para publicar códigos/Concierge.")
+        return False
+    try:
+        await ch.send(text[:1900]); return True
+    except Exception as e:
+        print("publicar en log falló:", e, flush=True)
+        await dm_only(f"⚠️ Centinela no pudo publicar en #alliance-log ({type(e).__name__}). Revisa permisos del bot en ese canal.")
+        return False
 
 def is_owner(inter):
     return OWNER_ID and inter.user.id == OWNER_ID
@@ -89,11 +118,13 @@ async def fetch_text(session, url):
     return None
 
 async def collect_codes(session):
-    items = []
+    items = []; concierge = []
     for url in CODE_SOURCES:
         txt = await fetch_text(session, url)
         if txt:
             items += parse_codes_from_text(txt, source=url.split("/")[2])
+            info = parse_concierge(txt, source_url=url)
+            if info: concierge.append(info)
     if GIFTS_DB_CHANNEL:
         ch = bot.get_channel(GIFTS_DB_CHANNEL)
         if ch:
@@ -102,29 +133,89 @@ async def collect_codes(session):
                     items += parse_codes_from_text(msg.content, source="#gifts-db")
             except Exception as e:
                 print("#gifts-db sin acceso:", e, flush=True)
-    return items
+    return items, concierge
 
 def export_codes_json():
     data = {"generated_at": int(time.time()), "codes": store.all_codes()}
     (BASE / "codigos.json").write_text(json.dumps(data, ensure_ascii=False, indent=1))
     return data
 
+async def check_concierge(infos, announce=True):
+    """Avisa solo cambios reales del bloque Chief Concierge (hash en SQLite/kv)."""
+    if not infos:
+        return None
+    info = max(infos, key=lambda i: len(i["summary"]))
+    prev = store.get_kv("concierge_hash")
+    if prev == info["hash"]:
+        return None
+    store.set_kv("concierge_hash", info["hash"])
+    store.set_kv("concierge_info", json.dumps(info, ensure_ascii=False))
+    if prev is None:
+        print("concierge: línea base guardada, sin aviso inicial", flush=True)
+        return None
+    if announce:
+        msg = format_concierge_message(info)
+        await dm_only(msg)
+        await publish_to_log(msg)
+    return info
+
+async def check_news(announce=True):
+    infos = []
+    async with aiohttp.ClientSession() as s:
+        for url in NEWS_SOURCES:
+            txt = await fetch_text(s, url)
+            if txt:
+                info = parse_news(txt, source_url=url)
+                if info: infos.append(info)
+            else:
+                print("fuente novedades no accesible:", url, flush=True)
+    if not infos:
+        return None
+    info = max(infos, key=lambda i: len(i["lines"]))
+    prev = store.get_kv("news_hash")
+    if prev == info["hash"]:
+        return None
+    store.set_kv("news_hash", info["hash"])
+    store.set_kv("news_info", json.dumps(info, ensure_ascii=False))
+    if prev is None:
+        print("novedades: línea base guardada, sin publicar viejos", flush=True)
+        return None
+    if announce:
+        msg = format_news_message(info)
+        await dm_only(msg)
+        await publish_to_log(msg)
+    return info
+
 async def check_codes(announce=True):
     async with aiohttp.ClientSession() as s:
-        items = await collect_codes(s)
+        items, concierge = await collect_codes(s)
     baseline = store.get_kv("codes_baseline") is None
     new = store.add_codes(items)
     export_codes_json()
+    await check_concierge(concierge, announce=announce and not baseline)
+    await check_news(announce=announce and not baseline)
     if baseline:
         store.set_kv("codes_baseline", "1")
+        store.mark_published([c["code"] for c in store.all_codes()])  # viejos no se publican
         print(f"códigos: línea base {len(items)} vistos, sin aviso inicial", flush=True)
         return []
     if announce:
         for c in new:
-            await dm(f"🎁 **Código nuevo** `{c['code']}`{' 👑 VIP/Chief Concierge' if c.get('vip') else ''}"
-                     f"\nFuente: {c.get('source','?')}" + (f"\nExpira: {c['expires']}" if c.get('expires') else "")
-                     + "\nNo lo canjeé: TKA bot sigue siendo el principal.")
+            msg = format_code_message(c)
+            await dm_only(msg)
+            if await publish_to_log(msg):
+                store.mark_published([c["code"]])
     return new
+
+async def publish_unpublished(limit=20):
+    rows = store.unpublished_codes(limit)
+    done = []
+    for c in rows:
+        if await publish_to_log(format_code_message(c)):
+            done.append(c["code"])
+    if done:
+        store.mark_published(done)
+    return done
 
 async def commits():
     out = []
@@ -236,11 +327,17 @@ async def resumen(inter):
     await inter.response.defer(ephemeral=True)
     await inter.followup.send(await summary_text(), ephemeral=True)
 
-@group.command(name="codigos", description="Códigos recientes e historial")
-async def codigos(inter):
+@group.command(name="codigos", description="Códigos recientes; accion=publicar manda no publicados a #alliance-log")
+@app_commands.describe(accion="publicar (opcional)")
+async def codigos(inter, accion: str = ""):
     if not await guard(inter): return
     await inter.response.defer(ephemeral=True)
     new = await check_codes()
+    if accion.strip().lower() == "publicar":
+        done = await publish_unpublished()
+        await inter.followup.send(f"📣 Publicados en #alliance-log: {len(done)}" +
+            (": " + ", ".join(f"`{c}`" for c in done) if done else " (nada pendiente)"), ephemeral=True)
+        return
     rows = store.recent_codes(20)
     txt = "\n".join(f"`{c['code']}`{' 👑VIP' if c['vip'] else ''} · {c['source']}" +
                     (f" · expira {c['expires']}" if c['expires'] else "") for c in rows) or "Ninguno todavía"
@@ -253,8 +350,34 @@ async def codigo(inter, accion: str, codigo: str, expira: str = ""):
     c = normalize_code(codigo)
     new = store.add_codes([{"code": c, "source": "manual Brandon", "vip": is_vip(c), "expires": expira or None}])
     export_codes_json()
+    if new:
+        msg = format_code_message(new[0])
+        if await publish_to_log(msg):
+            store.mark_published([c])
     await inter.response.send_message(
-        f"{'✅ Agregado' if new else 'ℹ️ Ya estaba'} `{c}`{' 👑VIP' if is_vip(c) else ''}. No canjeado.", ephemeral=True)
+        f"{'✅ Agregado y publicado en #alliance-log' if new else 'ℹ️ Ya estaba'} `{c}`{' 👑VIP' if is_vip(c) else ''}. No canjeado.", ephemeral=True)
+
+@group.command(name="concierge", description="Última información Chief Concierge conocida")
+async def concierge(inter):
+    if not await guard(inter): return
+    await inter.response.defer(ephemeral=True)
+    await check_codes()
+    raw = store.get_kv("concierge_info")
+    if not raw:
+        await inter.followup.send("👑 Sin información Chief Concierge todavía en las fuentes.", ephemeral=True)
+        return
+    await inter.followup.send(format_concierge_message(json.loads(raw)), ephemeral=True)
+
+@group.command(name="novedades", description="Última actualización/información Whiteout Survival conocida")
+async def novedades(inter):
+    if not await guard(inter): return
+    await inter.response.defer(ephemeral=True)
+    await check_codes()
+    raw = store.get_kv("news_info")
+    if not raw:
+        await inter.followup.send("📰 Sin novedades todavía en las fuentes.", ephemeral=True)
+        return
+    await inter.followup.send(format_news_message(json.loads(raw)), ephemeral=True)
 
 @group.command(name="respaldo", description="Crear respaldo ahora")
 async def respaldo(inter):
@@ -266,8 +389,8 @@ async def respaldo(inter):
 async def ayuda(inter):
     if not await guard(inter): return
     await inter.response.send_message(
-        "🛡️ `/centinela estado|resumen|codigos|codigo agregar|respaldo`\n"
-        "Vigilo bots, junto códigos de varias fuentes y aviso por DM. "
+        "🛡️ `/centinela estado|resumen|codigos|codigos publicar|codigo agregar|concierge|novedades|respaldo`\n"
+        "Vigilo bots, junto códigos, publico nuevos en #alliance-log y aviso Concierge por DM/log. "
         "No canjeo códigos ni toco el registro 127: eso es TKA bot.", ephemeral=True)
 
 tree.add_command(group)

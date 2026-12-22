@@ -1,5 +1,5 @@
 """Lógica pura de Centinela TKA: códigos, transiciones y formatos. Sin secretos."""
-import re, sqlite3, time
+import hashlib, html, re, sqlite3, time
 
 CODE_RE = re.compile(r"\b[A-Z0-9][A-Z0-9_-]{4,24}\b")
 STOP = {"WHITEOUT","SURVIVAL","DISCORD","SNEAK","PEEK","GIFT","CODE","CODES","CHIEF","CONCIERGE","EXPIRES","REDEEM","ALLIANCE","STATE","SERVER","UPDATE","WINTER","SUMMER","SPRING","AUTUMN","OFFICIAL","WIKI","HTTPS","HTTP"}
@@ -21,7 +21,7 @@ def parse_codes_from_text(text, source="manual"):
     for m in re.finditer(r'"(?:code|codigo|gift_code)"\s*:\s*"([A-Za-z0-9_-]{5,25})"', text):
         c = normalize_code(m.group(1))
         if c and c not in STOP:
-            out[c] = {"code": c, "source": source, "vip": is_vip(c, text[max(0,m.start()-200):m.end()+200]), "expires": _find_expiry(text[m.end():m.end()+300])}
+            out[c] = {"code": c, "source": source, "vip": is_vip(c, text[max(0,m.start()-200):m.end()+200]), "expires": _find_expiry(text[m.end():m.end()+300]), "requirement": _find_requirement(text[max(0,m.start()-200):m.end()+300])}
     if out:
         return list(out.values())
     plain = re.sub(r"<[^>]+>", " ", text)
@@ -30,8 +30,15 @@ def parse_codes_from_text(text, source="manual"):
         if c in STOP or c.isdigit() or not any(ch.isdigit() for ch in c):
             continue
         ctx = plain[max(0, m.start()-160):m.end()+160]
-        out[c] = {"code": c, "source": source, "vip": is_vip(c, ctx), "expires": _find_expiry(ctx)}
+        out[c] = {"code": c, "source": source, "vip": is_vip(c, ctx), "expires": _find_expiry(ctx), "requirement": _find_requirement(ctx)}
     return list(out.values())
+
+def _find_requirement(ctx):
+    t = ctx or ""
+    if re.search(r"chief concierge|concierge service", t, re.I):
+        return "Chief Concierge"
+    m = re.search(r"(?:furnace|horno)[^0-9]{0,20}(?:level|nivel|lv\.?)?\s*[≥>=]*\s*(\d+)", t, re.I)
+    return f"Horno nivel {m.group(1)}+" if m else None
 
 def _find_expiry(ctx):
     m = re.search(r"(20\d{2}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2})?(?:\s*UTC)?)", ctx or "")
@@ -46,6 +53,11 @@ class Store:
         CREATE TABLE IF NOT EXISTS bot_state(name TEXT PRIMARY KEY, online INTEGER, since INTEGER, alerted INTEGER);
         CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
         """)
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(codes)")}
+        if "published" not in cols:
+            self.db.execute("ALTER TABLE codes ADD COLUMN published INTEGER DEFAULT 0")
+        if "requirement" not in cols:
+            self.db.execute("ALTER TABLE codes ADD COLUMN requirement TEXT")
         self.db.commit()
     def add_codes(self, items, now=None):
         """Devuelve solo códigos nuevos (dedupe normalizado)."""
@@ -56,13 +68,20 @@ class Store:
                 continue
             cur = self.db.execute("SELECT code FROM codes WHERE code=?", (c,))
             if cur.fetchone():
-                self.db.execute("UPDATE codes SET last_seen=?, vip=MAX(vip,?), expires=COALESCE(?,expires) WHERE code=?",
-                                (now, 1 if it.get("vip") else 0, it.get("expires"), c))
+                self.db.execute("UPDATE codes SET last_seen=?, vip=MAX(vip,?), expires=COALESCE(?,expires), requirement=COALESCE(?,requirement) WHERE code=?",
+                                (now, 1 if it.get("vip") else 0, it.get("expires"), it.get("requirement"), c))
             else:
-                self.db.execute("INSERT INTO codes VALUES(?,?,?,?,?,?)",
-                                (c, it.get("source","?"), 1 if it.get("vip") else 0, it.get("expires"), now, now))
+                self.db.execute("INSERT INTO codes(code,source,vip,expires,first_seen,last_seen,published,requirement) VALUES(?,?,?,?,?,?,0,?)",
+                                (c, it.get("source","?"), 1 if it.get("vip") else 0, it.get("expires"), now, now, it.get("requirement")))
                 new.append({**it, "code": c})
         self.db.commit(); return new
+    def unpublished_codes(self, limit=20):
+        rows = self.db.execute("SELECT * FROM codes WHERE COALESCE(published,0)=0 ORDER BY first_seen DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]
+    def mark_published(self, codes):
+        for c in codes:
+            self.db.execute("UPDATE codes SET published=1 WHERE code=?", (normalize_code(c),))
+        self.db.commit()
     def recent_codes(self, limit=20):
         rows = self.db.execute("SELECT * FROM codes ORDER BY first_seen DESC LIMIT ?", (limit,)).fetchall()
         return [dict(r) for r in rows]
@@ -98,4 +117,84 @@ def format_summary(bots, codes, commits, disk, uptime_h):
         lines.append("**Últimos commits:**")
         lines += [f"• {r}: `{s}` {m}" for r, s, m in commits]
     lines.append(f"**Mini-1:** disco libre {disk} · uptime {uptime_h:.1f} h")
+    return "\n".join(lines)[:1900]
+
+
+def format_code_message(c):
+    lines = [f"🎁 **Código nuevo** `{c['code']}`" + (" 👑 VIP/Chief Concierge" if c.get("vip") else "")]
+    lines.append(f"Fuente: {c.get('source','?')}")
+    if c.get("expires"): lines.append(f"Expira: {c['expires']}")
+    req = c.get("requirement") or ("Chief Concierge" if c.get("vip") else None)
+    if req: lines.append(f"Requisito: {req}")
+    lines.append("Centinela solo avisa; el canje lo hace TKA bot.")
+    return "\n".join(lines)
+
+def parse_concierge(text, source_url=""):
+    """Extrae bloque Chief Concierge fiel de Sneak Peek/wiki; None si no hay."""
+    if not text or "concierge" not in text.lower():
+        return None
+    plain = html.unescape(re.sub(r"<[^>]+>", "\n", text))
+    lines = [re.sub(r"\s+", " ", ln).strip() for ln in plain.splitlines()]
+    lines = [ln for ln in lines if ln]
+    picked = []
+    for i, ln in enumerate(lines):
+        if "concierge" in ln.lower():
+            picked += lines[max(0, i-1):i+4]
+    # dedupe conservando orden, limitar
+    seen = set(); uniq = []
+    for ln in picked:
+        if ln not in seen:
+            seen.add(ln); uniq.append(ln)
+    uniq = uniq[:12]
+    if not uniq:
+        return None
+    summary = "\n".join(uniq)[:1500]
+    codes = [c["code"] for c in parse_codes_from_text(summary) if c.get("vip")]
+    digest = hashlib.sha256(summary.lower().encode()).hexdigest()
+    return {"summary": summary, "codes": codes, "source": source_url, "hash": digest,
+            "expires": _find_expiry(summary)}
+
+def format_concierge_message(info):
+    lines = ["👑 **Chief Concierge Service — información nueva**", info["summary"]]
+    if info.get("codes"):
+        lines.append("Códigos VIP: " + ", ".join(f"`{c}`" for c in info["codes"]))
+    if info.get("expires"):
+        lines.append(f"Expira: {info['expires']}")
+    if info.get("source"):
+        lines.append(f"Fuente: {info['source']}")
+    return "\n".join(lines)[:1900]
+
+
+NEWS_KEYWORDS = ("update", "event", "hero", "generation", "gen ", "transfer", "state of power",
+                 "svs", "new content", "releasing", "maintenance", "server", "alliance",
+                 "actualización", "evento", "héroe", "transferencia")
+
+def parse_news(text, source_url=""):
+    """Extrae novedades relevantes; hash solo de líneas relevantes normalizadas (sin spam por formato)."""
+    if not text:
+        return None
+    plain = html.unescape(re.sub(r"<[^>]+>", "\n", text))
+    lines = [re.sub(r"\s+", " ", ln).strip() for ln in plain.splitlines()]
+    lines = [ln for ln in lines if 8 <= len(ln) <= 300]
+    title = lines[0] if lines else "Whiteout Survival"
+    picked = []
+    for ln in lines:
+        low = ln.lower()
+        if any(k in low for k in NEWS_KEYWORDS) or re.search(r"20\d{2}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}/\d{1,2}/20\d{2}", ln):
+            if ln not in picked:
+                picked.append(ln)
+    picked = picked[:14]
+    if len(picked) < 2:
+        return None
+    normalized = "\n".join(re.sub(r"[^a-z0-9 ]", "", ln.lower()) for ln in picked)
+    return {"title": title[:160], "lines": picked, "source": source_url,
+            "hash": hashlib.sha256(normalized.encode()).hexdigest(),
+            "date": _find_expiry(" ".join(picked))}
+
+def format_news_message(info):
+    lines = ["📰 **Whiteout Survival — actualización / información nueva**", f"**{info['title']}**"]
+    lines += [f"• {ln}" for ln in info["lines"][:10]]
+    if info.get("date"): lines.append(f"Fecha detectada: {info['date']}")
+    if info.get("source"): lines.append(f"Fuente: {info['source']}")
+    lines.append("Resumen fiel de la fuente; revisa el enlace para el detalle completo.")
     return "\n".join(lines)[:1900]
