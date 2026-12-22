@@ -1,0 +1,14 @@
+[Unit]
+Description=Centinela TKA
+After=network-online.target
+
+[Service]
+WorkingDirectory=/home/ubuntu/centinela-tka
+EnvironmentFile=/home/ubuntu/centinela-tka/.env
+ExecStart=/home/ubuntu/centinela-tka/venv/bin/python bot.py
+Restart=always
+RestartSec=10
+User=ubuntu
+
+[Install]
+WantedBy=multi-user.target

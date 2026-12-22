@@ -1,0 +1,288 @@
+"""Centinela TKA — vigía privado, colector de códigos, respaldos y alertas.
+Reutiliza la app/token de ORA TKA (#7990). No canjea códigos: TKA bot es el principal.
+Sin secretos en código: todo por .env en mini-1."""
+import asyncio, io, json, os, shutil, time, zipfile
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import aiohttp
+import discord
+from discord import app_commands
+from discord.ext import tasks
+
+from logic import Store, parse_codes_from_text, normalize_code, is_vip, transition, format_summary
+
+BASE = Path(__file__).resolve().parent
+TOKEN = os.getenv("DISCORD_TOKEN", "")
+OWNER_ID = int(os.getenv("OWNER_ID", "0") or 0)
+GUILD_ID = int(os.getenv("GUILD_ID", "1325826176991887500"))
+GIFTS_DB_CHANNEL = int(os.getenv("GIFTS_DB_CHANNEL_ID", "0") or 0)
+PRIVATE_CHANNEL = int(os.getenv("CENTINELA_PRIVATE_CHANNEL_ID", "0") or 0)  # solo si Brandon autoriza
+SUMMARY_HOUR = int(os.getenv("SUMMARY_HOUR", "9"))
+WATCH = [s.strip() for s in os.getenv("WATCH_BOTS",
+    "TKA bot,VoxBot,Emilia,Lingua TKA,Cadena TKA,Whiteout Survival,Magnus").split(",") if s.strip()]
+HEALTH = {}
+for pair in os.getenv("CENTINELA_HEALTH_URLS", "").split(","):
+    if "=" in pair:
+        k, v = pair.split("=", 1); HEALTH[k.strip()] = v.strip()
+CODE_SOURCES = [s.strip() for s in os.getenv("CODE_SOURCES",
+    "https://gift-code-api.whiteout-bot.com/codes,https://www.whiteoutsurvival.wiki/sneak-peek").split(",") if s.strip()]
+REPOS = ["bot", "lingua-tka", "cadena-tka", "voxbot", "centinela-tka"]
+API_TOKEN = os.getenv("CENTINELA_API_TOKEN", "")
+API_PORT = int(os.getenv("CENTINELA_API_PORT", "8791"))
+TZ = ZoneInfo("America/Mexico_City")
+store = Store(str(BASE / "centinela.db"))
+BACKUPS = BASE / "respaldos"; BACKUPS.mkdir(exist_ok=True)
+
+intents = discord.Intents.default(); intents.members = True; intents.presences = True; intents.message_content = True
+bot = discord.Client(intents=intents)
+tree = app_commands.CommandTree(bot)
+START = time.time()
+
+async def owner_user():
+    global OWNER_ID
+    if not OWNER_ID:
+        info = await bot.application_info()
+        OWNER_ID = info.owner.id
+    return bot.get_user(OWNER_ID) or await bot.fetch_user(OWNER_ID)
+
+async def dm(text):
+    try:
+        u = await owner_user(); await u.send(text[:1900])
+    except Exception as e:
+        print("DM falló:", e, flush=True)
+    if PRIVATE_CHANNEL:
+        ch = bot.get_channel(PRIVATE_CHANNEL)
+        if ch:
+            try: await ch.send(text[:1900])
+            except Exception: pass
+
+def is_owner(inter):
+    return OWNER_ID and inter.user.id == OWNER_ID
+
+async def guard(inter):
+    global OWNER_ID
+    if not OWNER_ID:
+        await owner_user()
+    if not is_owner(inter):
+        await inter.response.send_message("Solo Brandon.", ephemeral=True); return False
+    return True
+
+def guild_bots():
+    g = bot.get_guild(GUILD_ID); out = []
+    if not g: return out
+    for name in WATCH:
+        m = discord.utils.find(lambda x, n=name: x.bot and (x.name.lower() == n.lower() or (x.nick or "").lower() == n.lower()), g.members)
+        if m:
+            out.append((name, m.status != discord.Status.offline))
+    return out
+
+async def fetch_text(session, url):
+    try:
+        async with session.get(url, timeout=aiohttp.ClientTimeout(total=20),
+                               headers={"User-Agent": "CentinelaTKA/1.0"}) as r:
+            if r.status == 200:
+                return await r.text()
+    except Exception as e:
+        print("fuente códigos", url, "falló:", type(e).__name__, flush=True)
+    return None
+
+async def collect_codes(session):
+    items = []
+    for url in CODE_SOURCES:
+        txt = await fetch_text(session, url)
+        if txt:
+            items += parse_codes_from_text(txt, source=url.split("/")[2])
+    if GIFTS_DB_CHANNEL:
+        ch = bot.get_channel(GIFTS_DB_CHANNEL)
+        if ch:
+            try:
+                async for msg in ch.history(limit=50):
+                    items += parse_codes_from_text(msg.content, source="#gifts-db")
+            except Exception as e:
+                print("#gifts-db sin acceso:", e, flush=True)
+    return items
+
+def export_codes_json():
+    data = {"generated_at": int(time.time()), "codes": store.all_codes()}
+    (BASE / "codigos.json").write_text(json.dumps(data, ensure_ascii=False, indent=1))
+    return data
+
+async def check_codes(announce=True):
+    async with aiohttp.ClientSession() as s:
+        items = await collect_codes(s)
+    baseline = store.get_kv("codes_baseline") is None
+    new = store.add_codes(items)
+    export_codes_json()
+    if baseline:
+        store.set_kv("codes_baseline", "1")
+        print(f"códigos: línea base {len(items)} vistos, sin aviso inicial", flush=True)
+        return []
+    if announce:
+        for c in new:
+            await dm(f"🎁 **Código nuevo** `{c['code']}`{' 👑 VIP/Chief Concierge' if c.get('vip') else ''}"
+                     f"\nFuente: {c.get('source','?')}" + (f"\nExpira: {c['expires']}" if c.get('expires') else "")
+                     + "\nNo lo canjeé: TKA bot sigue siendo el principal.")
+    return new
+
+async def commits():
+    out = []
+    async with aiohttp.ClientSession() as s:
+        for repo in REPOS:
+            try:
+                async with s.get(f"https://api.github.com/repos/zakponeck/{repo}/commits?per_page=1",
+                                 timeout=aiohttp.ClientTimeout(total=15),
+                                 headers={"User-Agent": "CentinelaTKA/1.0"}) as r:
+                    if r.status == 200:
+                        d = (await r.json())[0]
+                        out.append((repo, d["sha"][:7], d["commit"]["message"].splitlines()[0][:60]))
+            except Exception:
+                pass
+    return out
+
+def disk_free():
+    u = shutil.disk_usage("/")
+    return f"{u.free/1e9:.1f}/{u.total/1e9:.1f} GB"
+
+def make_backup():
+    stamp = datetime.now(TZ).strftime("%Y%m%d-%H%M")
+    path = BACKUPS / f"centinela-{stamp}.zip"
+    inventory = {"fecha": stamp, "bots_vigilados": WATCH, "guild": GUILD_ID,
+                 "registro_esperado_tka": 127, "codigos": len(store.all_codes()),
+                 "nota": "Sin tokens ni .env. Registro 127 solo como referencia, sin datos de jugadores."}
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in ("centinela.db", "codigos.json"):
+            p = BASE / name
+            if p.exists(): z.write(p, name)
+        z.writestr("inventario.json", json.dumps(inventory, ensure_ascii=False, indent=1))
+    old = sorted(BACKUPS.glob("centinela-*.zip"))[:-7]
+    for p in old: p.unlink()
+    return path
+
+async def summary_text():
+    return format_summary(guild_bots(), store.recent_codes(10), await commits(),
+                          disk_free(), (time.time() - START) / 3600)
+
+@tasks.loop(minutes=3)
+async def watch_loop():
+    now = int(time.time())
+    for name, online in guild_bots():
+        row = store.db.execute("SELECT * FROM bot_state WHERE name=?", (name,)).fetchone()
+        prev_o, prev_s, prev_a = (bool(row["online"]), row["since"], row["alerted"]) if row else (online, now, 0)
+        alert, since, alerted = transition(prev_o, prev_s, prev_a, online, now)
+        store.db.execute("INSERT OR REPLACE INTO bot_state VALUES(?,?,?,?)", (name, int(online), since, alerted))
+        store.db.commit()
+        if alert == "offline":
+            await dm(f"🔴 **{name}** lleva caído +10 min en TKA.")
+        elif alert == "online":
+            await dm(f"🟢 **{name}** volvió en TKA.")
+    if HEALTH:
+        async with aiohttp.ClientSession() as s:
+            for name, url in HEALTH.items():
+                ok = False
+                try:
+                    async with s.get(url, timeout=aiohttp.ClientTimeout(total=15)) as r:
+                        ok = r.status < 500
+                except Exception:
+                    ok = False
+                key = f"health:{name}"; prev = store.get_kv(key)
+                if prev == "1" and not ok:
+                    await dm(f"🔴 Health check **{name}** falló.")
+                elif prev == "0" and ok:
+                    await dm(f"🟢 Health check **{name}** volvió.")
+                store.set_kv(key, "1" if ok else "0")
+
+@tasks.loop(minutes=15)
+async def codes_loop():
+    await check_codes()
+
+@tasks.loop(minutes=1)
+async def daily_loop():
+    now = datetime.now(TZ)
+    today = now.strftime("%Y-%m-%d")
+    if now.hour == SUMMARY_HOUR and now.minute == 0 and store.get_kv("last_summary") != today:
+        store.set_kv("last_summary", today)
+        make_backup()
+        await dm(await summary_text())
+
+# API HTTP local para que TKA bot consuma códigos en el futuro (solo localhost + token env)
+async def api_codes(request):
+    if not API_TOKEN or request.headers.get("Authorization") != f"Bearer {API_TOKEN}":
+        return aiohttp.web.json_response({"error": "no autorizado"}, status=401)
+    return aiohttp.web.json_response(export_codes_json())
+
+async def start_api():
+    if not API_TOKEN:
+        print("API local apagada: falta CENTINELA_API_TOKEN", flush=True); return
+    app = aiohttp.web.Application()
+    app.router.add_get("/codigos", api_codes)
+    runner = aiohttp.web.AppRunner(app); await runner.setup()
+    await aiohttp.web.TCPSite(runner, "127.0.0.1", API_PORT).start()
+    print(f"API local códigos en 127.0.0.1:{API_PORT}/codigos", flush=True)
+
+group = app_commands.Group(name="centinela", description="Centinela TKA privado")
+
+@group.command(name="estado", description="Estado de bots vigilados")
+async def estado(inter):
+    if not await guard(inter): return
+    bots = guild_bots()
+    txt = "\n".join(f"{'🟢' if o else '🔴'} {n}" for n, o in bots) or "Sin datos (¿presencias?)"
+    await inter.response.send_message(f"🛡️ **Centinela**\n{txt}\nDisco libre: {disk_free()}", ephemeral=True)
+
+@group.command(name="resumen", description="Resumen diario ahora")
+async def resumen(inter):
+    if not await guard(inter): return
+    await inter.response.defer(ephemeral=True)
+    await inter.followup.send(await summary_text(), ephemeral=True)
+
+@group.command(name="codigos", description="Códigos recientes e historial")
+async def codigos(inter):
+    if not await guard(inter): return
+    await inter.response.defer(ephemeral=True)
+    new = await check_codes()
+    rows = store.recent_codes(20)
+    txt = "\n".join(f"`{c['code']}`{' 👑VIP' if c['vip'] else ''} · {c['source']}" +
+                    (f" · expira {c['expires']}" if c['expires'] else "") for c in rows) or "Ninguno todavía"
+    await inter.followup.send(f"🎁 **Códigos** ({len(new)} nuevos ahora)\n{txt}", ephemeral=True)
+
+@group.command(name="codigo", description="Agregar código manual")
+@app_commands.describe(accion="agregar", codigo="código", expira="expiración opcional")
+async def codigo(inter, accion: str, codigo: str, expira: str = ""):
+    if not await guard(inter): return
+    c = normalize_code(codigo)
+    new = store.add_codes([{"code": c, "source": "manual Brandon", "vip": is_vip(c), "expires": expira or None}])
+    export_codes_json()
+    await inter.response.send_message(
+        f"{'✅ Agregado' if new else 'ℹ️ Ya estaba'} `{c}`{' 👑VIP' if is_vip(c) else ''}. No canjeado.", ephemeral=True)
+
+@group.command(name="respaldo", description="Crear respaldo ahora")
+async def respaldo(inter):
+    if not await guard(inter): return
+    p = make_backup()
+    await inter.response.send_message(f"💾 Respaldo `{p.name}` en mini-1 (sin tokens/.env).", ephemeral=True)
+
+@group.command(name="ayuda", description="Ayuda de Centinela")
+async def ayuda(inter):
+    if not await guard(inter): return
+    await inter.response.send_message(
+        "🛡️ `/centinela estado|resumen|codigos|codigo agregar|respaldo`\n"
+        "Vigilo bots, junto códigos de varias fuentes y aviso por DM. "
+        "No canjeo códigos ni toco el registro 127: eso es TKA bot.", ephemeral=True)
+
+tree.add_command(group)
+
+@bot.event
+async def on_ready():
+    await owner_user()
+    await tree.sync()
+    export_codes_json()
+    for loop in (watch_loop, codes_loop, daily_loop):
+        if not loop.is_running(): loop.start()
+    await start_api()
+    print(f"Centinela listo como {bot.user}, owner {OWNER_ID}", flush=True)
+
+if __name__ == "__main__":
+    if not TOKEN:
+        raise SystemExit("Falta DISCORD_TOKEN en .env")
+    bot.run(TOKEN)
