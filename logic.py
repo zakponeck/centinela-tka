@@ -120,11 +120,25 @@ def format_summary(bots, codes, commits, disk, uptime_h):
     return "\n".join(lines)[:1900]
 
 
-def format_code_message(c):
+def _requirement_en(req):
+    if not req:
+        return req
+    return re.sub(r"Horno nivel (\d+)\+", r"Furnace level \1+", req)
+
+def format_code_message(c, lang="es"):
+    """lang='en' para #alliance-log; español para DM/comandos de Brandon.
+    No se traducen códigos ni nombres propios."""
+    req = c.get("requirement") or ("Chief Concierge" if c.get("vip") else None)
+    if lang == "en":
+        lines = [f"🎁 **New gift code** `{c['code']}`" + (" 👑 VIP/Chief Concierge" if c.get("vip") else "")]
+        lines.append(f"Source: {c.get('source','?')}")
+        if c.get("expires"): lines.append(f"Expires: {c['expires']}")
+        if req: lines.append(f"Requirement: {_requirement_en(req)}")
+        lines.append("Centinela only reports it; redemption is handled by TKA bot.")
+        return "\n".join(lines)
     lines = [f"🎁 **Código nuevo** `{c['code']}`" + (" 👑 VIP/Chief Concierge" if c.get("vip") else "")]
     lines.append(f"Fuente: {c.get('source','?')}")
     if c.get("expires"): lines.append(f"Expira: {c['expires']}")
-    req = c.get("requirement") or ("Chief Concierge" if c.get("vip") else None)
     if req: lines.append(f"Requisito: {req}")
     lines.append("Centinela solo avisa; el canje lo hace TKA bot.")
     return "\n".join(lines)
@@ -154,7 +168,16 @@ def parse_concierge(text, source_url=""):
     return {"summary": summary, "codes": codes, "source": source_url, "hash": digest,
             "expires": _find_expiry(summary)}
 
-def format_concierge_message(info):
+def format_concierge_message(info, lang="es"):
+    if lang == "en":
+        lines = ["👑 **Chief Concierge Service — new information**", info["summary"]]
+        if info.get("codes"):
+            lines.append("VIP codes: " + ", ".join(f"`{c}`" for c in info["codes"]))
+        if info.get("expires"):
+            lines.append(f"Expires: {info['expires']}")
+        if info.get("source"):
+            lines.append(f"Source: {info['source']}")
+        return "\n".join(lines)[:1900]
     lines = ["👑 **Chief Concierge Service — información nueva**", info["summary"]]
     if info.get("codes"):
         lines.append("Códigos VIP: " + ", ".join(f"`{c}`" for c in info["codes"]))
@@ -191,7 +214,14 @@ def parse_news(text, source_url=""):
             "hash": hashlib.sha256(normalized.encode()).hexdigest(),
             "date": _find_expiry(" ".join(picked))}
 
-def format_news_message(info):
+def format_news_message(info, lang="es"):
+    if lang == "en":
+        lines = ["📰 **Whiteout Survival — update / new information**", f"**{info['title']}**"]
+        lines += [f"• {ln}" for ln in info["lines"][:10]]
+        if info.get("date"): lines.append(f"Detected date: {info['date']}")
+        if info.get("source"): lines.append(f"Source: {info['source']}")
+        lines.append("Faithful summary from the source; check the link for full details.")
+        return "\n".join(lines)[:1900]
     lines = ["📰 **Whiteout Survival — actualización / información nueva**", f"**{info['title']}**"]
     lines += [f"• {ln}" for ln in info["lines"][:10]]
     if info.get("date"): lines.append(f"Fecha detectada: {info['date']}")

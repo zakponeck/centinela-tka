@@ -154,9 +154,8 @@ async def check_concierge(infos, announce=True):
         print("concierge: línea base guardada, sin aviso inicial", flush=True)
         return None
     if announce:
-        msg = format_concierge_message(info)
-        await dm_only(msg)
-        await publish_to_log(msg)
+        await dm_only(format_concierge_message(info))
+        await publish_to_log(format_concierge_message(info, lang="en"))
     return info
 
 async def check_news(announce=True):
@@ -181,9 +180,8 @@ async def check_news(announce=True):
         print("novedades: línea base guardada, sin publicar viejos", flush=True)
         return None
     if announce:
-        msg = format_news_message(info)
-        await dm_only(msg)
-        await publish_to_log(msg)
+        await dm_only(format_news_message(info))
+        await publish_to_log(format_news_message(info, lang="en"))
     return info
 
 async def check_codes(announce=True):
@@ -201,9 +199,8 @@ async def check_codes(announce=True):
         return []
     if announce:
         for c in new:
-            msg = format_code_message(c)
-            await dm_only(msg)
-            if await publish_to_log(msg):
+            await dm_only(format_code_message(c))
+            if await publish_to_log(format_code_message(c, lang="en")):
                 store.mark_published([c["code"]])
     return new
 
@@ -211,7 +208,7 @@ async def publish_unpublished(limit=20):
     rows = store.unpublished_codes(limit)
     done = []
     for c in rows:
-        if await publish_to_log(format_code_message(c)):
+        if await publish_to_log(format_code_message(c, lang="en")):
             done.append(c["code"])
     if done:
         store.mark_published(done)
@@ -351,8 +348,7 @@ async def codigo(inter, accion: str, codigo: str, expira: str = ""):
     new = store.add_codes([{"code": c, "source": "manual Brandon", "vip": is_vip(c), "expires": expira or None}])
     export_codes_json()
     if new:
-        msg = format_code_message(new[0])
-        if await publish_to_log(msg):
+        if await publish_to_log(format_code_message(new[0], lang="en")):
             store.mark_published([c])
     await inter.response.send_message(
         f"{'✅ Agregado y publicado en #alliance-log' if new else 'ℹ️ Ya estaba'} `{c}`{' 👑VIP' if is_vip(c) else ''}. No canjeado.", ephemeral=True)

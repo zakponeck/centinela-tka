@@ -58,3 +58,18 @@ def test_news_parse_hash_stable():
     b = parse_news("<div>  Sneak Peek </div><p>We're releasing an update on 12/21/2026</p><p>New Event: Wintertide</p><p>Gen 11 Hero arrives</p>", "u")
     assert a and a["hash"] == b["hash"]
     assert "actualización" in format_news_message(a)
+
+def test_log_messages_english_dm_spanish():
+    c = {"code":"WINTER1219","source":"wiki","vip":0,"expires":"2026-12-21","requirement":"Horno nivel 9+"}
+    en = format_code_message(c, lang="en")
+    assert "New gift code" in en and "`WINTER1219`" in en and "Source:" in en
+    assert "Expires:" in en and "Furnace level 9+" in en and "Código" not in en
+    assert "Código nuevo" in format_code_message(c)
+    info = parse_concierge("<p>Chief Concierge Exclusive Gift Code</p><p>VIP1219</p><p>Valid Until: 2026-12-21</p>", "https://x/sneak-peek")
+    en = format_concierge_message(info, lang="en")
+    assert "new information" in en and "VIP codes:" in en and "Source:" in en and "VIP1219" in en
+    assert "información nueva" in format_concierge_message(info)
+    news = parse_news("<h1>Sneak Peek</h1><p>We're releasing an update on 12/21/2026</p><p>New Event: Wintertide</p>", "u")
+    en = format_news_message(news, lang="en")
+    assert "update / new information" in en and "Source:" in en and "actualización" not in en
+    assert "actualización" in format_news_message(news)

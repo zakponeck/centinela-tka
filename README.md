@@ -60,4 +60,4 @@ sudo systemctl enable --now ora-tka   # o restaurar ia-tka.respaldo-*
 - Presencia depende del intent de presencias y de que los bots estén en TKA.
 - Fuentes de códigos gratuitas pueden cambiar/caer; se registra y se sigue, sin inventar códigos.
 - `#gifts-db` solo si el canal existe y el bot tiene permiso de lectura.
-- No canjea ni toca registro. Publica códigos/Concierge/novedades en #alliance-log por orden de Brandon.
+- No canjea ni toca registro. Publica códigos/Concierge/novedades en #alliance-log en inglés por orden de Brandon; DM/comandos en español.
