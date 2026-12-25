@@ -4,7 +4,7 @@ Vigía privado de Brandon: sustituye a ORA TKA reutilizando su app/token de Disc
 No canjea códigos ni toca el registro 127 — TKA bot sigue siendo el principal.
 
 ## Qué hace
-- `/centinela estado|resumen|codigos|codigos publicar|codigo agregar|concierge|novedades|respaldo|ayuda` — solo dueño, ephemeral.
+- `/centinela estado|salud|resumen|codigos|codigos publicar|codigo agregar|concierge|novedades|svs|respaldo|ayuda` — solo dueño, ephemeral.
 - Vigía presencia de TKA bot, VoxBot/Emilia, Lingua, Cadena, Whiteout/Magnus en TKA;
   DM solo si uno cae +10 min y cuando vuelve. Health checks HTTP opcionales por env.
 - **Colector de códigos multi-fuente gratuita:** WOSLand gift-code API, wiki Sneak Peek,
@@ -21,7 +21,10 @@ No canjea códigos ni toca el registro 127 — TKA bot sigue siendo el principal
 - Salida para TKA bot futuro: `codigos.json` local + API HTTP `127.0.0.1:8791/codigos`
   con `Authorization: Bearer $CENTINELA_API_TOKEN` (apagada sin token).
 - Respaldo diario + comando: estado propio e inventario, últimos 7, **sin tokens/.env**.
-- Resumen diario `SUMMARY_HOUR` America/Mexico_City: bots, códigos, commits, disco, uptime.
+- Resumen diario `SUMMARY_HOUR` America/Mexico_City: bots, miembros TKA en línea, códigos 24 h/sin publicar, SvS/eventos de la fuente, commits, disco, uptime.
+- Aviso de código nuevo con fuente y hora de detección (CDMX en DM, Mexico City en #alliance-log).
+- `/centinela salud` (y `estado`): panel bots vigilados, miembros en línea, códigos, estado de fuentes, health checks HTTP si están configurados, disco/uptime mini-1.
+- `/centinela svs`: líneas SvS/eventos del último conocido de las fuentes, sin inventar fechas.
 
 ## Despliegue en Oracle mini-1 (sustituye ORA, con rollback)
 ```bash
@@ -44,7 +47,7 @@ sudo cp centinela-tka.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now centinela-tka
 journalctl -u centinela-tka -n 50 --no-pager
 ```
-Verificar en Discord: `/centinela estado`, `/centinela codigos`, `/centinela concierge`, `/centinela novedades`, `/centinela resumen`. Actualizar en mini-1: `git pull`, reiniciar `centinela-tka`, revisar journal; la DB migra sola (columnas published/requirement) y la primera revisión crea líneas base.
+Verificar en Discord: `/centinela salud`, `/centinela svs`, `/centinela codigos`, `/centinela concierge`, `/centinela novedades`, `/centinela resumen`. Actualizar en mini-1: `git pull`, reiniciar `centinela-tka`, revisar journal; la DB migra sola (columnas published/requirement) y la primera revisión crea líneas base.
 La primera revisión de códigos crea línea base sin avisar códigos viejos.
 
 > Borrado de ORA: Centinela reutiliza su app/token, así que **no borrar la app de Discord**

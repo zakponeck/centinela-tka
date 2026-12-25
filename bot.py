@@ -13,7 +13,8 @@ from discord.ext import tasks
 
 from logic import (Store, parse_codes_from_text, normalize_code, is_vip, transition,
                    format_summary, format_code_message, parse_concierge, format_concierge_message,
-                   parse_news, format_news_message)
+                   parse_news, format_news_message, format_health, format_svs_message,
+                   extract_svs_events, format_ts)
 
 BASE = Path(__file__).resolve().parent
 TOKEN = os.getenv("DISCORD_TOKEN", "")
@@ -38,6 +39,7 @@ API_TOKEN = os.getenv("CENTINELA_API_TOKEN", "")
 API_PORT = int(os.getenv("CENTINELA_API_PORT", "8791"))
 TZ = ZoneInfo("America/Mexico_City")
 store = Store(str(BASE / "centinela.db"))
+SOURCE_STATUS = {}  # host -> bool, último intento
 BACKUPS = BASE / "respaldos"; BACKUPS.mkdir(exist_ok=True)
 
 intents = discord.Intents.default(); intents.members = True; intents.presences = True; intents.message_content = True
@@ -107,13 +109,37 @@ def guild_bots():
             out.append((name, m.status != discord.Status.offline))
     return out
 
+def guild_stats():
+    g = bot.get_guild(GUILD_ID)
+    if not g: return {}
+    humans = [m for m in g.members if not m.bot]
+    bots = [m for m in g.members if m.bot]
+    return {"total": len(g.members), "humans": len(humans), "bots": len(bots),
+            "humans_online": sum(1 for m in humans if m.status != discord.Status.offline),
+            "bots_online": sum(1 for m in bots if m.status != discord.Status.offline)}
+
+def health_snapshot():
+    out = {}
+    for name in HEALTH:
+        v = store.get_kv(f"health:{name}")
+        if v is not None: out[name] = v == "1"
+    return out
+
+def health_text():
+    return format_health(guild_bots(), guild_stats(), disk_free(), (time.time()-START)/3600,
+        len(store.all_codes()), store.codes_since(time.time()-86400), store.unpublished_count(),
+        sources=dict(SOURCE_STATUS), health_checks=health_snapshot(),
+        last_summary=store.get_kv("last_summary"))
+
 async def fetch_text(session, url):
     try:
         async with session.get(url, timeout=aiohttp.ClientTimeout(total=20),
                                headers={"User-Agent": "CentinelaTKA/1.0"}) as r:
+            SOURCE_STATUS[url.split("/")[2]] = r.status == 200
             if r.status == 200:
                 return await r.text()
     except Exception as e:
+        SOURCE_STATUS[url.split("/")[2]] = False
         print("fuente códigos", url, "falló:", type(e).__name__, flush=True)
     return None
 
@@ -237,8 +263,8 @@ def make_backup():
     stamp = datetime.now(TZ).strftime("%Y%m%d-%H%M")
     path = BACKUPS / f"centinela-{stamp}.zip"
     inventory = {"fecha": stamp, "bots_vigilados": WATCH, "guild": GUILD_ID,
-                 "registro_esperado_tka": 127, "codigos": len(store.all_codes()),
-                 "nota": "Sin tokens ni .env. Registro 127 solo como referencia, sin datos de jugadores."}
+                  "codigos": len(store.all_codes()),
+                 "nota": "Sin tokens ni .env, sin datos de jugadores. No canjea ni toca el registro."}
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         for name in ("centinela.db", "codigos.json"):
             p = BASE / name
@@ -249,8 +275,18 @@ def make_backup():
     return path
 
 async def summary_text():
+    gs = guild_stats()
+    extra = []
+    if gs:
+        extra.append(f"**Miembros TKA:** {gs['total']} · {gs['humans_online']}/{gs['humans']} personas en línea · {gs['bots_online']}/{gs['bots']} bots en línea")
+    extra.append(f"**Códigos 24 h:** {store.codes_since(time.time()-86400)} nuevos · {store.unpublished_count()} sin publicar")
+    raw = store.get_kv("news_info")
+    if raw:
+        svs = extract_svs_events(json.loads(raw))
+        if svs:
+            extra.append("**SvS/eventos (fuente):** " + " · ".join(svs[:3]))
     return format_summary(guild_bots(), store.recent_codes(10), await commits(),
-                          disk_free(), (time.time() - START) / 3600)
+                          disk_free(), (time.time() - START) / 3600, extra=extra)
 
 @tasks.loop(minutes=3)
 async def watch_loop():
@@ -314,9 +350,7 @@ group = app_commands.Group(name="centinela", description="Centinela TKA privado"
 @group.command(name="estado", description="Estado de bots vigilados")
 async def estado(inter):
     if not await guard(inter): return
-    bots = guild_bots()
-    txt = "\n".join(f"{'🟢' if o else '🔴'} {n}" for n, o in bots) or "Sin datos (¿presencias?)"
-    await inter.response.send_message(f"🛡️ **Centinela**\n{txt}\nDisco libre: {disk_free()}", ephemeral=True)
+    await inter.response.send_message(health_text(), ephemeral=True)
 
 @group.command(name="resumen", description="Resumen diario ahora")
 async def resumen(inter):
@@ -336,7 +370,7 @@ async def codigos(inter, accion: str = ""):
             (": " + ", ".join(f"`{c}`" for c in done) if done else " (nada pendiente)"), ephemeral=True)
         return
     rows = store.recent_codes(20)
-    txt = "\n".join(f"`{c['code']}`{' 👑VIP' if c['vip'] else ''} · {c['source']}" +
+    txt = "\n".join(f"`{c['code']}`{' 👑VIP' if c['vip'] else ''} · {c['source']} · {format_ts(c['first_seen'])}" +
                     (f" · expira {c['expires']}" if c['expires'] else "") for c in rows) or "Ninguno todavía"
     await inter.followup.send(f"🎁 **Códigos** ({len(new)} nuevos ahora)\n{txt}", ephemeral=True)
 
@@ -375,6 +409,21 @@ async def novedades(inter):
         return
     await inter.followup.send(format_news_message(json.loads(raw)), ephemeral=True)
 
+@group.command(name="salud", description="Panel de salud Centinela/mini-1/bots/fuentes")
+async def salud(inter):
+    if not await guard(inter): return
+    await inter.response.defer(ephemeral=True)
+    await check_codes(announce=False)
+    await inter.followup.send(health_text(), ephemeral=True)
+
+@group.command(name="svs", description="SvS y eventos: último conocido de las fuentes")
+async def svs(inter):
+    if not await guard(inter): return
+    await inter.response.defer(ephemeral=True)
+    await check_codes()
+    raw = store.get_kv("news_info")
+    await inter.followup.send(format_svs_message(json.loads(raw) if raw else None), ephemeral=True)
+
 @group.command(name="respaldo", description="Crear respaldo ahora")
 async def respaldo(inter):
     if not await guard(inter): return
@@ -387,7 +436,7 @@ async def ayuda(inter):
     await inter.response.send_message(
         "🛡️ `/centinela estado|resumen|codigos|codigos publicar|codigo agregar|concierge|novedades|respaldo`\n"
         "Vigilo bots, junto códigos, publico nuevos en #alliance-log y aviso Concierge por DM/log. "
-        "No canjeo códigos ni toco el registro 127: eso es TKA bot.", ephemeral=True)
+        "No canjeo códigos ni toco el registro: eso es TKA bot.", ephemeral=True)
 
 tree.add_command(group)
 

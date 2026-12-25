@@ -1,5 +1,8 @@
 """Lógica pura de Centinela TKA: códigos, transiciones y formatos. Sin secretos."""
 import hashlib, html, re, sqlite3, time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+TZ = ZoneInfo("America/Mexico_City")
 
 CODE_RE = re.compile(r"\b[A-Z0-9][A-Z0-9_-]{4,24}\b")
 STOP = {"WHITEOUT","SURVIVAL","DISCORD","SNEAK","PEEK","GIFT","CODE","CODES","CHIEF","CONCIERGE","EXPIRES","REDEEM","ALLIANCE","STATE","SERVER","UPDATE","WINTER","SUMMER","SPRING","AUTUMN","OFFICIAL","WIKI","HTTPS","HTTP"}
@@ -73,7 +76,7 @@ class Store:
             else:
                 self.db.execute("INSERT INTO codes(code,source,vip,expires,first_seen,last_seen,published,requirement) VALUES(?,?,?,?,?,?,0,?)",
                                 (c, it.get("source","?"), 1 if it.get("vip") else 0, it.get("expires"), now, now, it.get("requirement")))
-                new.append({**it, "code": c})
+                new.append({**it, "code": c, "first_seen": now, "last_seen": now})
         self.db.commit(); return new
     def unpublished_codes(self, limit=20):
         rows = self.db.execute("SELECT * FROM codes WHERE COALESCE(published,0)=0 ORDER BY first_seen DESC LIMIT ?", (limit,)).fetchall()
@@ -87,6 +90,10 @@ class Store:
         return [dict(r) for r in rows]
     def all_codes(self):
         return [dict(r) for r in self.db.execute("SELECT * FROM codes ORDER BY first_seen DESC").fetchall()]
+    def codes_since(self, since):
+        return self.db.execute("SELECT COUNT(*) FROM codes WHERE first_seen>=?", (int(since),)).fetchone()[0]
+    def unpublished_count(self):
+        return self.db.execute("SELECT COUNT(*) FROM codes WHERE COALESCE(published,0)=0").fetchone()[0]
     def get_kv(self, k, default=None):
         r = self.db.execute("SELECT v FROM kv WHERE k=?", (k,)).fetchone()
         return r["v"] if r else default
@@ -105,7 +112,7 @@ def transition(prev_online, prev_since, prev_alerted, online, now, sustain_s=600
         return ("offline", since, 1)
     return (None, since, prev_alerted)
 
-def format_summary(bots, codes, commits, disk, uptime_h):
+def format_summary(bots, codes, commits, disk, uptime_h, extra=None):
     lines = ["🛡️ **Centinela TKA — resumen**"]
     lines.append("**Bots:** " + (", ".join(f"{n} {'🟢' if o else '🔴'}" for n, o in bots) or "sin datos"))
     if codes:
@@ -116,6 +123,8 @@ def format_summary(bots, codes, commits, disk, uptime_h):
     if commits:
         lines.append("**Últimos commits:**")
         lines += [f"• {r}: `{s}` {m}" for r, s, m in commits]
+    if extra:
+        lines += [ln for ln in extra if ln]
     lines.append(f"**Mini-1:** disco libre {disk} · uptime {uptime_h:.1f} h")
     return "\n".join(lines)[:1900]
 
@@ -132,12 +141,14 @@ def format_code_message(c, lang="es"):
     if lang == "en":
         lines = [f"🎁 **New gift code** `{c['code']}`" + (" 👑 VIP/Chief Concierge" if c.get("vip") else "")]
         lines.append(f"Source: {c.get('source','?')}")
+        if c.get("first_seen"): lines.append(f"Detected: {format_ts(c['first_seen'])} (Mexico City)")
         if c.get("expires"): lines.append(f"Expires: {c['expires']}")
         if req: lines.append(f"Requirement: {_requirement_en(req)}")
         lines.append("Centinela only reports it; redemption is handled by TKA bot.")
         return "\n".join(lines)
     lines = [f"🎁 **Código nuevo** `{c['code']}`" + (" 👑 VIP/Chief Concierge" if c.get("vip") else "")]
     lines.append(f"Fuente: {c.get('source','?')}")
+    if c.get("first_seen"): lines.append(f"Detectado: {format_ts(c['first_seen'])} (hora CDMX)")
     if c.get("expires"): lines.append(f"Expira: {c['expires']}")
     if req: lines.append(f"Requisito: {req}")
     lines.append("Centinela solo avisa; el canje lo hace TKA bot.")
@@ -227,4 +238,55 @@ def format_news_message(info, lang="es"):
     if info.get("date"): lines.append(f"Fecha detectada: {info['date']}")
     if info.get("source"): lines.append(f"Fuente: {info['source']}")
     lines.append("Resumen fiel de la fuente; revisa el enlace para el detalle completo.")
+    return "\n".join(lines)[:1900]
+
+
+def format_ts(ts):
+    try:
+        return datetime.fromtimestamp(int(ts), TZ).strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        return str(ts)
+
+SVS_EVENT_KEYWORDS = ("svs", "state of power", "event", "evento", "transfer", "transferencia",
+                      "frostfire", "bear trap", "trampa de osos", "foundry", "canyon", "maintenance",
+                      "mantenimiento", "update", "actualización")
+
+def extract_svs_events(info):
+    """Líneas SvS/eventos de la última novedad conocida; [] si no hay."""
+    if not info:
+        return []
+    lines = info.get("lines") or []
+    picked = [ln for ln in lines if any(k in ln.lower() for k in SVS_EVENT_KEYWORDS)]
+    return picked[:10]
+
+def format_svs_message(info, lang="es"):
+    picked = extract_svs_events(info)
+    if lang == "en":
+        lines = ["⚔️ **SvS / events — latest known from sources**"]
+        lines += [f"• {ln}" for ln in picked] or ["No SvS/event lines in the latest source yet; Centinela keeps watching without inventing dates."]
+        if info and info.get("source"): lines.append(f"Source: {info['source']}")
+        return "\n".join(lines)[:1900]
+    lines = ["⚔️ **SvS / eventos — último conocido de las fuentes**"]
+    lines += [f"• {ln}" for ln in picked] or ["Sin líneas SvS/eventos en la última fuente todavía; Centinela sigue vigilando sin inventar fechas."]
+    if info and info.get("date"): lines.append(f"Fecha detectada: {info['date']}")
+    if info and info.get("source"): lines.append(f"Fuente: {info['source']}")
+    return "\n".join(lines)[:1900]
+
+def format_health(bots, guild_stats, disk, uptime_h, codes_total, codes_24h, unpublished,
+                  sources=None, health_checks=None, last_summary=None):
+    lines = ["🩺 **Centinela TKA — salud**"]
+    lines.append("**Bots vigilados:** " + (", ".join(f"{n} {'🟢' if o else '🔴'}" for n, o in bots) or "sin datos de presencia"))
+    if guild_stats:
+        lines.append(f"**TKA Discord:** {guild_stats.get('total','?')} miembros · {guild_stats.get('humans_online','?')}/{guild_stats.get('humans','?')} personas en línea · {guild_stats.get('bots_online','?')}/{guild_stats.get('bots','?')} bots en línea")
+    lines.append(f"**Códigos:** {codes_total} en libreta · {codes_24h} nuevos 24 h · {unpublished} sin publicar en #alliance-log")
+    if sources:
+        lines.append("**Fuentes:** " + ", ".join(f"{k} {'🟢' if v else '🔴'}" for k, v in sources.items()))
+    if health_checks:
+        lines.append("**Health checks:** " + ", ".join(f"{k} {'🟢' if v else '🔴'}" for k, v in health_checks.items()))
+    else:
+        lines.append("**Health checks HTTP:** no configurados (la caída se vigila por presencia en Discord)")
+    if last_summary:
+        lines.append(f"**Último resumen diario:** {last_summary}")
+    lines.append(f"**Mini-1:** disco libre {disk} · uptime {uptime_h:.1f} h")
+    lines.append("No canjea códigos ni toca el registro: eso es TKA bot.")
     return "\n".join(lines)[:1900]

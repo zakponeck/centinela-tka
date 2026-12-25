@@ -73,3 +73,21 @@ def test_log_messages_english_dm_spanish():
     en = format_news_message(news, lang="en")
     assert "update / new information" in en and "Source:" in en and "actualización" not in en
     assert "actualización" in format_news_message(news)
+
+from logic import format_health, format_svs_message, extract_svs_events
+def test_code_message_detected_time_and_counts(tmp_path):
+    s = Store(str(tmp_path/"t.db"))
+    new = s.add_codes([{"code":"NEWCODE1","source":"wiki"}], now=1766640000)
+    assert new[0]["first_seen"] == 1766640000
+    assert "Detectado:" in format_code_message(new[0]) and "wiki" in format_code_message(new[0])
+    assert "Detected:" in format_code_message(new[0], lang="en")
+    assert s.codes_since(1766640000-10) == 1 and s.unpublished_count() == 1
+
+def test_health_and_svs():
+    txt = format_health([("TKA bot",True)], {"total":73,"humans":60,"bots":13,"humans_online":20,"bots_online":10},
+                        "40/45 GB", 2.0, 30, 2, 1, sources={"wiki":True}, health_checks={})
+    assert "73 miembros" in txt and "20/60" in txt and "2 nuevos 24 h" in txt
+    info = {"lines":["SvS State of Power starts soon","New Event: Wintertide","Random line"],"source":"u","date":"2026-12-25"}
+    assert len(extract_svs_events(info)) == 2
+    assert "SvS / eventos" in format_svs_message(info)
+    assert "sin inventar" in format_svs_message(None)
