@@ -210,7 +210,7 @@ def parse_news(text, source_url=""):
     if not text:
         return []
     _w=text.find("Working"); _e=text.find("Expired",_w) if _w>=0 else -1
-    if _w>=0 and _e>_w: text=text[_w:_e]ne
+    if _w>=0 and _e>_w: text=text[_w:_e]
     plain = html.unescape(re.sub(r"<[^>]+>", "\n", text))
     lines = [re.sub(r"\s+", " ", ln).strip() for ln in plain.splitlines()]
     lines = [ln for ln in lines if 8 <= len(ln) <= 300]
