@@ -30,7 +30,7 @@ def parse_codes_from_text(text, source="manual"):
     plain = re.sub(r"<[^>]+>", " ", text)
     for m in CODE_RE.finditer(plain.upper()):
         c = m.group(0)
-        if c in STOP or c.isdigit() or not any(ch.isdigit() for ch in c):
+        if c in STOP or c.isdigit() or re.fullmatch(r"20[0-9]{2}-.*|GIFTCODES.*", c) or not any(ch.isdigit() for ch in c):
             continue
         ctx = plain[max(0, m.start()-160):m.end()+160]
         out[c] = {"code": c, "source": source, "vip": is_vip(c, ctx), "expires": _find_expiry(ctx), "requirement": _find_requirement(ctx)}

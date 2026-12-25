@@ -7,6 +7,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import aiohttp
+from aiohttp import web
 import discord
 from discord import app_commands
 from discord.ext import tasks
@@ -31,9 +32,9 @@ for pair in os.getenv("CENTINELA_HEALTH_URLS", "").split(","):
     if "=" in pair:
         k, v = pair.split("=", 1); HEALTH[k.strip()] = v.strip()
 CODE_SOURCES = [s.strip() for s in os.getenv("CODE_SOURCES",
-    "https://gift-code-api.whiteout-bot.com/codes,https://www.whiteoutsurvival.wiki/sneak-peek").split(",") if s.strip()]
+    "https://www.whiteoutsurvival.wiki/article/en/giftcodes-2").split(",") if s.strip()]
 NEWS_SOURCES = [s.strip() for s in os.getenv("NEWS_SOURCES",
-    "https://www.whiteoutsurvival.wiki/sneak-peek").split(",") if s.strip()]
+    "https://www.whiteoutsurvival.wiki/news").split(",") if s.strip()]
 REPOS = ["bot", "lingua-tka", "cadena-tka", "voxbot", "centinela-tka"]
 API_TOKEN = os.getenv("CENTINELA_API_TOKEN", "")
 API_PORT = int(os.getenv("CENTINELA_API_PORT", "8791"))
@@ -333,16 +334,16 @@ async def daily_loop():
 # API HTTP local para que TKA bot consuma códigos en el futuro (solo localhost + token env)
 async def api_codes(request):
     if not API_TOKEN or request.headers.get("Authorization") != f"Bearer {API_TOKEN}":
-        return aiohttp.web.json_response({"error": "no autorizado"}, status=401)
-    return aiohttp.web.json_response(export_codes_json())
+        return web.json_response({"error": "no autorizado"}, status=401)
+    return web.json_response(export_codes_json())
 
 async def start_api():
     if not API_TOKEN:
         print("API local apagada: falta CENTINELA_API_TOKEN", flush=True); return
-    app = aiohttp.web.Application()
+    app = web.Application()
     app.router.add_get("/codigos", api_codes)
-    runner = aiohttp.web.AppRunner(app); await runner.setup()
-    await aiohttp.web.TCPSite(runner, "127.0.0.1", API_PORT).start()
+    runner = web.AppRunner(app); await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", API_PORT).start()
     print(f"API local códigos en 127.0.0.1:{API_PORT}/codigos", flush=True)
 
 group = app_commands.Group(name="centinela", description="Centinela TKA privado")
