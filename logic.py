@@ -18,7 +18,7 @@ def is_vip(code, context=""):
 def parse_codes_from_text(text, source="manual"):
     """Extrae códigos plausibles de texto/HTML/JSON ya descargado."""
     out = {}
-        if not text:
+    if not text:
         return []
     _w=text.find("Working"); _e=text.find("Expired",_w) if _w>=0 else -1
     if _w>=0 and _e>_w: text=text[_w:_e]
@@ -207,7 +207,7 @@ NEWS_KEYWORDS = ("update", "event", "hero", "generation", "gen ", "transfer", "s
 
 def parse_news(text, source_url=""):
     """Extrae novedades relevantes; hash solo de líneas relevantes normalizadas (sin spam por formato)."""
-        if not text:
+    if not text:
         return []
     _w=text.find("Working"); _e=text.find("Expired",_w) if _w>=0 else -1
     if _w>=0 and _e>_w: text=text[_w:_e]ne
