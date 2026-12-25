@@ -32,7 +32,7 @@ for pair in os.getenv("CENTINELA_HEALTH_URLS", "").split(","):
     if "=" in pair:
         k, v = pair.split("=", 1); HEALTH[k.strip()] = v.strip()
 CODE_SOURCES = [s.strip() for s in os.getenv("CODE_SOURCES",
-    "https://www.whiteoutsurvival.wiki/article/en/giftcodes-2").split(",") if s.strip()]
+    "https://www.whiteoutsurvival.wiki/article/en/giftcodes-2,https://www.pocketgamer.com/whiteout-survival/codes/").split(",") if s.strip()]
 NEWS_SOURCES = [s.strip() for s in os.getenv("NEWS_SOURCES",
     "https://www.whiteoutsurvival.wiki/news").split(",") if s.strip()]
 REPOS = ["bot", "lingua-tka", "cadena-tka", "voxbot", "centinela-tka"]
@@ -318,7 +318,7 @@ async def watch_loop():
                     await dm(f"🟢 Health check **{name}** volvió.")
                 store.set_kv(key, "1" if ok else "0")
 
-@tasks.loop(minutes=15)
+@tasks.loop(minutes=int(os.getenv("CODE_CHECK_MINUTES","3")))
 async def codes_loop():
     await check_codes()
 

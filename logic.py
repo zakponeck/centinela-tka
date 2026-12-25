@@ -18,8 +18,10 @@ def is_vip(code, context=""):
 def parse_codes_from_text(text, source="manual"):
     """Extrae códigos plausibles de texto/HTML/JSON ya descargado."""
     out = {}
-    if not text:
+        if not text:
         return []
+    _w=text.find("Working"); _e=text.find("Expired",_w) if _w>=0 else -1
+    if _w>=0 and _e>_w: text=text[_w:_e]
     # JSON-ish: "code": "ABC123" tiene prioridad
     for m in re.finditer(r'"(?:code|codigo|gift_code)"\s*:\s*"([A-Za-z0-9_-]{5,25})"', text):
         c = normalize_code(m.group(1))
@@ -205,8 +207,10 @@ NEWS_KEYWORDS = ("update", "event", "hero", "generation", "gen ", "transfer", "s
 
 def parse_news(text, source_url=""):
     """Extrae novedades relevantes; hash solo de líneas relevantes normalizadas (sin spam por formato)."""
-    if not text:
-        return None
+        if not text:
+        return []
+    _w=text.find("Working"); _e=text.find("Expired",_w) if _w>=0 else -1
+    if _w>=0 and _e>_w: text=text[_w:_e]ne
     plain = html.unescape(re.sub(r"<[^>]+>", "\n", text))
     lines = [re.sub(r"\s+", " ", ln).strip() for ln in plain.splitlines()]
     lines = [ln for ln in lines if 8 <= len(ln) <= 300]
