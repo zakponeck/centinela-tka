@@ -35,6 +35,10 @@ CODE_SOURCES = [s.strip() for s in os.getenv("CODE_SOURCES",
     "https://www.whiteoutsurvival.wiki/article/en/giftcodes-2,https://www.pocketgamer.com/whiteout-survival/codes/").split(",") if s.strip()]
 NEWS_SOURCES = [s.strip() for s in os.getenv("NEWS_SOURCES",
     "https://www.whiteoutsurvival.wiki/news").split(",") if s.strip()]
+# El Sneak Peek oficial ya no vive en wiki/sneak-peek (404 desde 2026-12-25);
+# sin esta fuente el bloque Chief Concierge no se vigila (WOS2027 no se detectó).
+CONCIERGE_SOURCES = [s.strip() for s in os.getenv("CONCIERGE_SOURCES",
+    "https://whiteoutsurvival.dev/sneak-peek").split(",") if s.strip()]
 REPOS = ["bot", "lingua-tka", "cadena-tka", "voxbot", "centinela-tka"]
 API_TOKEN = os.getenv("CENTINELA_API_TOKEN", "")
 API_PORT = int(os.getenv("CENTINELA_API_PORT", "8791"))
@@ -152,6 +156,17 @@ async def collect_codes(session):
             items += parse_codes_from_text(txt, source=url.split("/")[2])
             info = parse_concierge(txt, source_url=url)
             if info: concierge.append(info)
+    for url in CONCIERGE_SOURCES:
+        txt = await fetch_text(session, url)
+        if txt:
+            info = parse_concierge(txt, source_url=url)
+            if info:
+                concierge.append(info)
+                for code in info.get("codes", []):
+                    items.append({"code": code, "source": "Chief Concierge Sneak Peek",
+                                  "vip": is_vip(code, info["summary"]),
+                                  "expires": info.get("expires"),
+                                  "requirement": "Chief Concierge" if is_vip(code, info["summary"]) else None})
     if GIFTS_DB_CHANNEL:
         ch = bot.get_channel(GIFTS_DB_CHANNEL)
         if ch:

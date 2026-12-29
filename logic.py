@@ -160,12 +160,20 @@ def parse_concierge(text, source_url=""):
     """Extrae bloque Chief Concierge fiel de Sneak Peek/wiki; None si no hay."""
     if not text or "concierge" not in text.lower():
         return None
+    # Fuera scripts/estilos: su hash cambia en cada build y generaría avisos falsos.
+    text = re.sub(r"<(script|style)\b.*?</\1>", "\n", text, flags=re.I | re.S)
     plain = html.unescape(re.sub(r"<[^>]+>", "\n", text))
     lines = [re.sub(r"\s+", " ", ln).strip() for ln in plain.splitlines()]
-    lines = [ln for ln in lines if ln]
+    lines = [ln for ln in lines if ln and len(ln) <= 300]
+    # Anclar al encabezado del Sneak Peek: antes hay navegación que llena el resumen.
+    for i, ln in enumerate(lines):
+        if "chief concierge: sneak peek" in ln.lower():
+            lines = lines[i:i + 60]
+            break
     picked = []
     for i, ln in enumerate(lines):
-        if "concierge" in ln.lower():
+        low = ln.lower()
+        if "concierge" in low or "gift code" in low or "valid until" in low:
             picked += lines[max(0, i-1):i+4]
     # dedupe conservando orden, limitar
     seen = set(); uniq = []
@@ -176,7 +184,8 @@ def parse_concierge(text, source_url=""):
     if not uniq:
         return None
     summary = "\n".join(uniq)[:1500]
-    codes = [c["code"] for c in parse_codes_from_text(summary) if c.get("vip")]
+    codes = [c["code"] for c in parse_codes_from_text(summary)
+             if c.get("vip") or re.search(r"gift code", summary, re.I)]
     digest = hashlib.sha256(summary.lower().encode()).hexdigest()
     return {"summary": summary, "codes": codes, "source": source_url, "hash": digest,
             "expires": _find_expiry(summary)}
@@ -185,7 +194,7 @@ def format_concierge_message(info, lang="es"):
     if lang == "en":
         lines = ["👑 **Chief Concierge Service — new information**", info["summary"]]
         if info.get("codes"):
-            lines.append("VIP codes: " + ", ".join(f"`{c}`" for c in info["codes"]))
+            lines.append("Codes: " + ", ".join(f"`{c}`" for c in info["codes"]))
         if info.get("expires"):
             lines.append(f"Expires: {info['expires']}")
         if info.get("source"):
@@ -193,7 +202,7 @@ def format_concierge_message(info, lang="es"):
         return "\n".join(lines)[:1900]
     lines = ["👑 **Chief Concierge Service — información nueva**", info["summary"]]
     if info.get("codes"):
-        lines.append("Códigos VIP: " + ", ".join(f"`{c}`" for c in info["codes"]))
+        lines.append("Códigos: " + ", ".join(f"`{c}`" for c in info["codes"]))
     if info.get("expires"):
         lines.append(f"Expira: {info['expires']}")
     if info.get("source"):

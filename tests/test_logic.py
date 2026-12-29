@@ -67,7 +67,7 @@ def test_log_messages_english_dm_spanish():
     assert "Código nuevo" in format_code_message(c)
     info = parse_concierge("<p>Chief Concierge Exclusive Gift Code</p><p>VIP1219</p><p>Valid Until: 2026-12-21</p>", "https://x/sneak-peek")
     en = format_concierge_message(info, lang="en")
-    assert "new information" in en and "VIP codes:" in en and "Source:" in en and "VIP1219" in en
+    assert "new information" in en and "Codes:" in en and "Source:" in en and "VIP1219" in en
     assert "información nueva" in format_concierge_message(info)
     news = parse_news("<h1>Sneak Peek</h1><p>We're releasing an update on 12/21/2026</p><p>New Event: Wintertide</p>", "u")
     en = format_news_message(news, lang="en")
@@ -91,3 +91,13 @@ def test_health_and_svs():
     assert len(extract_svs_events(info)) == 2
     assert "SvS / eventos" in format_svs_message(info)
     assert "sin inventar" in format_svs_message(None)
+
+def test_concierge_sneak_peek_dev():
+    # Regresión 2026-12-29: WOS2027 no se detectó; la fuente wiki/sneak-peek da 404
+    # y el bloque vive en whiteoutsurvival.dev/sneak-peek con navegación y scripts.
+    from logic import parse_concierge
+    html = ("<nav>Gift Codes Discord</nav><script>var x='concierge WOS2027'</script>"
+            "<h2>Chief Concierge: Sneak Peek</h2><p>SNEAK PEEK GIFT CODE</p>"
+            "<p>WOS2027</p><p>Valid Until: 2026-12-31 23:59:00 (UTC)</p>")
+    info = parse_concierge(html, "https://whiteoutsurvival.dev/sneak-peek")
+    assert info and info["codes"] == ["WOS2027"] and "2026-12-31" in info["expires"]
