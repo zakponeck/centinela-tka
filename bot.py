@@ -15,7 +15,7 @@ from discord.ext import tasks
 from logic import (Store, parse_codes_from_text, normalize_code, is_vip, transition,
                    format_summary, format_code_message, parse_concierge, format_concierge_message,
                    parse_news, format_news_message, format_health, format_svs_message,
-                   extract_svs_events, format_ts)
+                   extract_svs_events, format_ts, split_message)
 
 BASE = Path(__file__).resolve().parent
 TOKEN = os.getenv("DISCORD_TOKEN", "")
@@ -61,18 +61,22 @@ async def owner_user():
 
 async def dm(text):
     try:
-        u = await owner_user(); await u.send(text[:1900])
+        u = await owner_user()
+        for part in split_message(text): await u.send(part)
     except Exception as e:
         print("DM falló:", e, flush=True)
     if PRIVATE_CHANNEL:
         ch = bot.get_channel(PRIVATE_CHANNEL)
         if ch:
-            try: await ch.send(text[:1900])
+            try:
+                for part in split_message(text): await ch.send(part)
             except Exception: pass
 
 async def dm_only(text):
     try:
-        u = await owner_user(); await u.send(text[:1900]); return True
+        u = await owner_user()
+        for part in split_message(text): await u.send(part)
+        return True
     except Exception as e:
         print("DM falló:", e, flush=True); return False
 
@@ -88,7 +92,8 @@ async def publish_to_log(text):
         await dm_only("⚠️ Centinela no encontró #alliance-log para publicar códigos/Concierge.")
         return False
     try:
-        await ch.send(text[:1900]); return True
+        for part in split_message(text): await ch.send(part)
+        return True
     except Exception as e:
         print("publicar en log falló:", e, flush=True)
         await dm_only(f"⚠️ Centinela no pudo publicar en #alliance-log ({type(e).__name__}). Revisa permisos del bot en ese canal.")
@@ -412,7 +417,10 @@ async def concierge(inter):
     if not raw:
         await inter.followup.send("👑 Sin información Chief Concierge todavía en las fuentes.", ephemeral=True)
         return
-    await inter.followup.send(format_concierge_message(json.loads(raw)), ephemeral=True)
+    parts = split_message(format_concierge_message(json.loads(raw)))
+    await inter.followup.send(parts[0], ephemeral=True)
+    for part in parts[1:]:
+        await inter.followup.send(part, ephemeral=True)
 
 @group.command(name="novedades", description="Última actualización/información Whiteout Survival conocida")
 async def novedades(inter):

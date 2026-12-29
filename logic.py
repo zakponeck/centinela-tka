@@ -165,28 +165,47 @@ def parse_concierge(text, source_url=""):
     plain = html.unescape(re.sub(r"<[^>]+>", "\n", text))
     lines = [re.sub(r"\s+", " ", ln).strip() for ln in plain.splitlines()]
     lines = [ln for ln in lines if ln and len(ln) <= 300]
-    # Anclar al encabezado del Sneak Peek: antes hay navegación que llena el resumen.
+    # Anclar al encabezado y conservar el Sneak Peek COMPLETO (evento, fechas,
+    # recompensas y código), no solo las líneas del código. Cortar antes del
+    # contenido editorial/FAQ de la página.
+    anchored = False
     for i, ln in enumerate(lines):
         if "chief concierge: sneak peek" in ln.lower():
-            lines = lines[i:i + 60]
+            lines = lines[i:i + 120]
+            anchored = True
             break
-    picked = []
-    for i, ln in enumerate(lines):
-        low = ln.lower()
-        if "concierge" in low or "gift code" in low or "valid until" in low:
-            picked += lines[max(0, i-1):i+4]
-    # dedupe conservando orden, limitar
-    seen = set(); uniq = []
+    if anchored:
+        end_markers = ("what sneak peeks cover", "how to read whiteout survival sneak peeks",
+                       "frequently asked questions", "preparing for an update",
+                       "sneak peek tracker", "reading upcoming update previews")
+        picked = []
+        for ln in lines:
+            if any(m in ln.lower() for m in end_markers):
+                break
+            picked.append(ln)
+    else:
+        picked = []
+        for i, ln in enumerate(lines):
+            low = ln.lower()
+            if "concierge" in low or "gift code" in low or "valid until" in low:
+                picked += lines[max(0, i-1):i+4]
+    # dedupe conservando orden (sin borrar fechas repetidas de secciones distintas:
+    # solo duplicados consecutivos)
+    ui = {"get alerts", "refresh", "share", "copy code", "redeem", "english verified",
+          "updated", "official wiki"}
+    uniq = []
     for ln in picked:
-        if ln not in seen:
-            seen.add(ln); uniq.append(ln)
-    uniq = uniq[:12]
+        if ln.lower() in ui:
+            continue
+        if not uniq or uniq[-1] != ln:
+            uniq.append(ln)
     if not uniq:
         return None
-    summary = "\n".join(uniq)[:1500]
+    summary = "\n".join(uniq)[:3500]
     codes = [c["code"] for c in parse_codes_from_text(summary)
              if c.get("vip") or re.search(r"gift code", summary, re.I)]
-    digest = hashlib.sha256(summary.lower().encode()).hexdigest()
+    # v2: fuerza una republicación completa tras el arreglo (antes solo salió el código)
+    digest = hashlib.sha256(("concierge-v2\n" + summary.lower()).encode()).hexdigest()
     return {"summary": summary, "codes": codes, "source": source_url, "hash": digest,
             "expires": _find_expiry(summary)}
 
@@ -199,7 +218,7 @@ def format_concierge_message(info, lang="es"):
             lines.append(f"Expires: {info['expires']}")
         if info.get("source"):
             lines.append(f"Source: {info['source']}")
-        return "\n".join(lines)[:1900]
+        return "\n".join(lines)
     lines = ["👑 **Chief Concierge Service — información nueva**", info["summary"]]
     if info.get("codes"):
         lines.append("Códigos: " + ", ".join(f"`{c}`" for c in info["codes"]))
@@ -207,7 +226,23 @@ def format_concierge_message(info, lang="es"):
         lines.append(f"Expira: {info['expires']}")
     if info.get("source"):
         lines.append(f"Fuente: {info['source']}")
-    return "\n".join(lines)[:1900]
+    return "\n".join(lines)
+
+def split_message(text, limit=1900):
+    """Parte en mensajes Discord sin cortar líneas salvo líneas gigantes."""
+    chunks, cur = [], ""
+    for ln in text.splitlines():
+        while len(ln) > limit:
+            if cur:
+                chunks.append(cur); cur = ""
+            chunks.append(ln[:limit]); ln = ln[limit:]
+        if cur and len(cur) + 1 + len(ln) > limit:
+            chunks.append(cur); cur = ln
+        else:
+            cur = f"{cur}\n{ln}" if cur else ln
+    if cur:
+        chunks.append(cur)
+    return chunks or [""]
 
 
 NEWS_KEYWORDS = ("update", "event", "hero", "generation", "gen ", "transfer", "state of power",

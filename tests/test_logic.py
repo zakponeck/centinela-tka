@@ -101,3 +101,19 @@ def test_concierge_sneak_peek_dev():
             "<p>WOS2027</p><p>Valid Until: 2026-12-31 23:59:00 (UTC)</p>")
     info = parse_concierge(html, "https://whiteoutsurvival.dev/sneak-peek")
     assert info and info["codes"] == ["WOS2027"] and "2026-12-31" in info["expires"]
+
+def test_concierge_full_sneak_peek():
+    from logic import parse_concierge, format_concierge_message, split_message
+    html = ("<h2>Chief Concierge: Sneak Peek</h2><p>WOS2027 Valid Until: 2026-12-31 23:59:00 (UTC)</p>"
+            "<p>Dear Chief, Glorious Endeavor event is coming soon!</p>"
+            "<p>Event Time: 2026/12/31 00:00:00 ~ 2027/01/04 23:59:59 (UTC)</p>"
+            "<p>The event includes: [New Year's Prelude], [Silverfrost Shop]</p>"
+            "<p>collect Harmony Points and claim rewards</p><p>Silver Shell</p>"
+            "<p>Requirement: Furnace Level ≥ 9</p><h3>What sneak peeks cover</h3><p>FAQ noise</p>")
+    info = parse_concierge(html, "https://whiteoutsurvival.dev/sneak-peek")
+    msg = format_concierge_message(info, lang="en")
+    for k in ["Glorious Endeavor", "New Year's Prelude", "Silverfrost Shop",
+              "Harmony Points", "Silver Shell", "Furnace Level", "2027/01/04"]:
+        assert k in msg, k
+    assert "FAQ noise" not in msg
+    assert all(len(p) <= 1900 for p in split_message(msg * 3))
